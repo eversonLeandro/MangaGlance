@@ -1,0 +1,21 @@
+# MangaGlance - Dependencias del MVP (Windows 10 / Python 3.11+)
+# UI flotante sin foco y bandeja del sistema
+PySide6>=6.7.0
+
+# Captura ultrarrápida y ganchos globales de mouse/teclado
+mss>=9.0.1
+pynput>=1.7.7
+Pillow>=10.4.0
+numpy>=1.26.0
+
+# OCR local ligero con bounding boxes (RapidOCR + ONNX Runtime CPU, compatible Python 3.11-3.13)
+rapidocr>=2.0.0
+onnxruntime>=1.19.0
+
+# SDK oficial moderno de Google Gemini + validación de esquema JSON estricto
+google-genai>=1.0.0
+pydantic>=2.7.0
+
+# Configuración y cliente HTTP para AnkiConnect
+python-dotenv>=1.0.1
+requests>=2.32.0
