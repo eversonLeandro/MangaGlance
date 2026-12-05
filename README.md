@@ -29,24 +29,20 @@ Hover over a word or drag a box over an entire speech bubble to get an instant c
 
 **Requirements:** Windows 10/11, Python 3.11+, and a [Google AI Studio](https://aistudio.google.com/apikey) API key.
 
-```powershell
+Run these commands in **Command Prompt (CMD)** or **PowerShell**:
+
+```bat
 git clone https://github.com/eversonLeandro/MangaGlance.git
 cd MangaGlance
 
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1   # In CMD use: .venv\Scripts\activate.bat
-
-pip install -r requirements.txt
-Copy-Item .env.example .env    # In CMD use: copy .env.example .env
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python src/main.py
 ```
 
-Open `.env` and paste your `GEMINI_API_KEY` *(or launch directly and paste it in the tray settings window)*:
+On first launch, MangaGlance opens a small window where you can paste your `GEMINI_API_KEY` and pick your preferred mouse shortcut — no manual `.env` editing required.
 
-```powershell
-python src/main.py
-```
-
-> **Tip:** Run silently in the background without a console window using `.\.venv\Scripts\pythonw.exe src\main.py`.
+> **Tip:** To run silently without a console window, use `.venv\Scripts\pythonw src/main.py`.
 
 ---
 
