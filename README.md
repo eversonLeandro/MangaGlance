@@ -46,10 +46,7 @@ Open `.env` and paste your `GEMINI_API_KEY` *(or launch directly and paste it in
 python src/main.py
 ```
 
-> **Tip:** Run without a console window using `.\.venv\Scripts\pythonw.exe src\main.py`, or build a standalone portable executable (`dist\MangaGlance\MangaGlance.exe`) with:
-> ```powershell
-> powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
-> ```
+> **Tip:** Run silently in the background without a console window using `.\.venv\Scripts\pythonw.exe src\main.py`.
 
 ---
 
@@ -108,8 +105,6 @@ MangaGlance/
 │   └── anki_sync.py       # Optional AnkiConnect integration
 ├── assets/
 │   └── mangaglance.ico    # Application icon
-├── scripts/
-│   └── build_exe.ps1      # PyInstaller script to build portable MangaGlance.exe
 ├── .env.example           # Configuration template
 ├── requirements.txt       # Python dependencies
 └── README.md
