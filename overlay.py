@@ -26,13 +26,16 @@ from PySide6.QtWidgets import (
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
+    QPushButton,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
 from anki_sync import AnkiSyncResult
+from shortcut_config import TranslateBinding
 from translator import TranslationResult
 
 logger = logging.getLogger(__name__)
@@ -144,8 +147,8 @@ class SelectionOverlay(QWidget):
             self.hide()
 
 
-def create_tray_icon() -> QIcon:
-    """Genera un icono limpio en memoria para la bandeja del sistema (sin archivos externos)."""
+def create_tray_icon(paused: bool = False) -> QIcon:
+    """Genera un icono limpio en memoria para la bandeja (activo índigo / pausado gris)."""
     size = 64
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -153,18 +156,30 @@ def create_tray_icon() -> QIcon:
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    # Fondo redondeado oscuro-índigo
-    painter.setBrush(QColor(24, 28, 44))
-    painter.setPen(QPen(QColor(99, 102, 241), 3))
+    if paused:
+        bg_color = QColor(30, 34, 43)
+        border_color = QColor(100, 116, 139)
+        text_color = QColor(148, 163, 184)
+    else:
+        bg_color = QColor(24, 28, 44)
+        border_color = QColor(99, 102, 241)
+        text_color = QColor(147, 197, 253)
+
+    painter.setBrush(bg_color)
+    painter.setPen(QPen(border_color, 3))
     painter.drawRoundedRect(4, 4, size - 8, size - 8, 14, 14)
 
-    # Letra "M" estilizada
     font = QFont("Segoe UI", 28, QFont.Weight.Bold)
     painter.setFont(font)
-    painter.setPen(QColor(147, 197, 253))
+    painter.setPen(text_color)
     painter.drawText(QRect(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "M")
-    painter.end()
 
+    if paused:
+        painter.setBrush(QColor(248, 113, 113))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(size - 18, size - 18, 12, 12)
+
+    painter.end()
     return QIcon(pixmap)
 
 
@@ -449,29 +464,392 @@ class MangaTooltip(QWidget):
             self.hide()
 
 
+class ShortcutDialog(QWidget):
+    """Mini-diálogo oscuro para asignar el atajo de traducción y configurar la API Key."""
+
+    _DEFAULT_HINT = (
+        "Mantén presionado el atajo y arrastra para elegir un recuadro "
+        "(o clic corto para una sola palabra).\n"
+        "Mientras MangaGlance esté activo, Mouse 4/5 no retrocederá páginas en el navegador."
+    )
+
+    def __init__(
+        self,
+        initial_binding: TranslateBinding | None,
+        default_binding: TranslateBinding,
+        initial_api_key: str,
+        on_binding_changed: Callable[[TranslateBinding | None], None],
+        on_recording_changed: Callable[[bool], None],
+        on_api_key_saved: Callable[[str], tuple[bool, str]],
+    ) -> None:
+        super().__init__(None)
+        self._binding: TranslateBinding | None = initial_binding
+        self._default_binding = default_binding
+        self._api_key = initial_api_key
+        self._on_binding_changed = on_binding_changed
+        self._on_recording_changed = on_recording_changed
+        self._on_api_key_saved = on_api_key_saved
+        self._recording = False
+
+        self.setWindowTitle("MangaGlance · Atajo y API Key")
+        self.setWindowIcon(create_tray_icon())
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowCloseButtonHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setFixedWidth(420)
+        self._build_ui()
+        self._refresh_view()
+
+    def _build_ui(self) -> None:
+        self.setStyleSheet(
+            """
+            QWidget {
+                background-color: #11141C;
+                color: #F8FAFC;
+                font-family: "Segoe UI";
+            }
+            QFrame#BindingCard, QFrame#ApiCard {
+                background-color: #181D29;
+                border: 1px solid rgba(148, 163, 184, 52);
+                border-radius: 10px;
+            }
+            QLabel#Badge {
+                background-color: rgba(99, 102, 241, 46);
+                border: 1px solid rgba(129, 140, 248, 140);
+                border-radius: 7px;
+                color: #BFDBFE;
+                padding: 5px 12px;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            QLineEdit#ApiInput {
+                background-color: #0F131C;
+                border: 1px solid rgba(148, 163, 184, 70);
+                border-radius: 7px;
+                color: #F8FAFC;
+                padding: 7px 10px;
+                font-size: 12px;
+            }
+            QLineEdit#ApiInput:focus {
+                border: 1px solid #6366F1;
+            }
+            QPushButton#PrimaryBtn {
+                background-color: #4F46E5;
+                border: 1px solid #6366F1;
+                border-radius: 7px;
+                color: #FFFFFF;
+                padding: 8px 14px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QPushButton#PrimaryBtn:hover {
+                background-color: #6366F1;
+            }
+            QPushButton#PrimaryBtn[recording="true"] {
+                background-color: #312E81;
+                border: 1px solid #93C5FD;
+                color: #E0E7FF;
+            }
+            QPushButton#SecondaryBtn {
+                background-color: #1E2433;
+                border: 1px solid rgba(148, 163, 184, 60);
+                border-radius: 7px;
+                color: #CBD5E1;
+                padding: 8px 12px;
+                font-size: 12px;
+            }
+            QPushButton#SecondaryBtn:hover {
+                background-color: #273043;
+                color: #F8FAFC;
+            }
+            """
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+
+        # --- Tarjeta 1: Atajo de traducción ---
+        card = QFrame(self)
+        card.setObjectName("BindingCard")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 12, 14, 12)
+        card_layout.setSpacing(10)
+
+        row = QHBoxLayout()
+        title = QLabel("Atajo de traducción")
+        title.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        title.setStyleSheet("color: #CBD5E1; background: transparent;")
+        row.addWidget(title)
+        row.addStretch(1)
+
+        self._badge = QLabel()
+        self._badge.setObjectName("Badge")
+        row.addWidget(self._badge)
+        card_layout.addLayout(row)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self._record_btn = QPushButton("Cambiar atajo")
+        self._record_btn.setObjectName("PrimaryBtn")
+        self._record_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._record_btn.clicked.connect(self._toggle_recording)
+        btn_row.addWidget(self._record_btn, 1)
+
+        self._clear_btn = QPushButton("Quitar")
+        self._clear_btn.setObjectName("SecondaryBtn")
+        self._clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_btn.clicked.connect(self._clear_binding)
+        btn_row.addWidget(self._clear_btn)
+
+        self._reset_btn = QPushButton("Default")
+        self._reset_btn.setObjectName("SecondaryBtn")
+        self._reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reset_btn.clicked.connect(self._reset_to_default)
+        btn_row.addWidget(self._reset_btn)
+
+        card_layout.addLayout(btn_row)
+        root.addWidget(card)
+
+        # --- Tarjeta 2: Google Gemini API Key ---
+        api_card = QFrame(self)
+        api_card.setObjectName("ApiCard")
+        api_layout = QVBoxLayout(api_card)
+        api_layout.setContentsMargins(14, 12, 14, 12)
+        api_layout.setSpacing(8)
+
+        api_header = QHBoxLayout()
+        api_title = QLabel("Gemini API Key")
+        api_title.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        api_title.setStyleSheet("color: #CBD5E1; background: transparent;")
+        api_header.addWidget(api_title)
+        api_header.addStretch(1)
+
+        api_hint = QLabel("aistudio.google.com/apikey")
+        api_hint.setFont(QFont("Segoe UI", 8))
+        api_hint.setStyleSheet("color: #64748B; background: transparent;")
+        api_header.addWidget(api_hint)
+        api_layout.addLayout(api_header)
+
+        api_row = QHBoxLayout()
+        api_row.setSpacing(6)
+
+        self._api_input = QLineEdit()
+        self._api_input.setObjectName("ApiInput")
+        self._api_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._api_input.setPlaceholderText("Pega tu GEMINI_API_KEY (AIza...)")
+        self._api_input.setText(self._api_key)
+        self._api_input.returnPressed.connect(self._save_api_key)
+        api_row.addWidget(self._api_input, 1)
+
+        self._toggle_eye_btn = QPushButton("Ver")
+        self._toggle_eye_btn.setObjectName("SecondaryBtn")
+        self._toggle_eye_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._toggle_eye_btn.setFixedWidth(62)
+        self._toggle_eye_btn.clicked.connect(self._toggle_api_visibility)
+        api_row.addWidget(self._toggle_eye_btn)
+
+        self._save_api_btn = QPushButton("Guardar")
+        self._save_api_btn.setObjectName("PrimaryBtn")
+        self._save_api_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._save_api_btn.clicked.connect(self._save_api_key)
+        api_row.addWidget(self._save_api_btn)
+
+        api_layout.addLayout(api_row)
+        root.addWidget(api_card)
+
+        self._feedback_label = QLabel()
+        self._feedback_label.setWordWrap(True)
+        self._feedback_label.setFont(QFont("Segoe UI", 9))
+        self._feedback_label.setStyleSheet("color: #94A3B8; background: transparent;")
+        root.addWidget(self._feedback_label)
+
+    def _toggle_api_visibility(self) -> None:
+        is_hidden = self._api_input.echoMode() == QLineEdit.EchoMode.Password
+        self._api_input.setEchoMode(
+            QLineEdit.EchoMode.Normal if is_hidden else QLineEdit.EchoMode.Password
+        )
+        self._toggle_eye_btn.setText("Ocultar" if is_hidden else "Ver")
+
+    def _save_api_key(self) -> None:
+        self._set_recording(False)
+        raw_key = self._api_input.text().strip()
+        ok, message = self._on_api_key_saved(raw_key)
+        if ok:
+            self._api_key = raw_key
+            self._set_feedback(f"✓ {message}", "#34D399")
+        else:
+            self._set_feedback(f"⚠ {message}", "#FBBF24")
+
+    def _set_feedback(self, text: str, color: str = "#94A3B8") -> None:
+        self._feedback_label.setStyleSheet(f"color: {color}; background: transparent;")
+        self._feedback_label.setText(text)
+        self.adjustSize()
+
+    def _refresh_view(self) -> None:
+        self._badge.setText(self._binding.display_label() if self._binding else "Sin asignar")
+        self._record_btn.setProperty("recording", "true" if self._recording else "false")
+        self._record_btn.style().unpolish(self._record_btn)
+        self._record_btn.style().polish(self._record_btn)
+        if self._recording:
+            self._record_btn.setText("Pulsa un botón del mouse… (Esc cancela)")
+        else:
+            self._record_btn.setText("Cambiar atajo")
+        self._clear_btn.setEnabled((not self._recording) and (self._binding is not None))
+        self._reset_btn.setEnabled(not self._recording)
+
+    def _set_recording(self, active: bool) -> None:
+        if self._recording == active:
+            return
+        self._recording = active
+        self._refresh_view()
+        self._on_recording_changed(active)
+
+    def _toggle_recording(self) -> None:
+        if self._recording:
+            self.cancel_recording()
+        else:
+            self._set_recording(True)
+            self._set_feedback(
+                "Presiona Mouse 4, Mouse 5, Mouse 3 o Modificador + Clic del mouse.\n"
+                "Pulsa Esc o vuelve a hacer clic en el botón para cancelar.",
+                "#93C5FD",
+            )
+
+    def _clear_binding(self) -> None:
+        self._set_recording(False)
+        self._binding = None
+        self._on_binding_changed(None)
+        self._refresh_view()
+        self._set_feedback(
+            "✓ Atajo quitado. Los botones del mouse (incluido Atrás en el navegador) "
+            "funcionan con normalidad.",
+            "#34D399",
+        )
+
+    def _reset_to_default(self) -> None:
+        self._set_recording(False)
+        self._binding = self._default_binding
+        self._on_binding_changed(self._binding)
+        self._refresh_view()
+        self._set_feedback(
+            f"✓ Restaurado al valor predeterminado: {self._binding.display_label()}",
+            "#34D399",
+        )
+
+    def open_dialog(
+        self,
+        current_binding: TranslateBinding | None,
+        current_api_key: str = "",
+        prompt_api_key: bool = False,
+    ) -> None:
+        self._binding = current_binding
+        self._api_key = current_api_key
+        self._api_input.setText(current_api_key)
+        self._api_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._toggle_eye_btn.setText("Ver")
+        self._set_recording(False)
+        self._refresh_view()
+        if prompt_api_key:
+            self._set_feedback(
+                "⚠ Pega tu GEMINI_API_KEY de Google AI Studio y pulsa Guardar para activar las traducciones.",
+                "#FBBF24",
+            )
+        else:
+            self._set_feedback(self._DEFAULT_HINT, "#94A3B8")
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        if prompt_api_key:
+            self._api_input.setFocus()
+
+    def apply_captured_binding(self, candidate: TranslateBinding) -> None:
+        """Valida y aplica el botón/combinación capturado por el hook global."""
+        if not self._recording:
+            return
+
+        ok, err = candidate.validate()
+        if not ok:
+            self._set_feedback(f"⚠ {err}", "#FBBF24")
+            return
+
+        self._set_recording(False)
+        self._binding = candidate
+        self._on_binding_changed(candidate)
+        self._refresh_view()
+        self._set_feedback(
+            f"✓ Atajo guardado y activo: {candidate.display_label()}\n"
+            "Ya puedes cerrar esta ventana y probarlo manteniendo presionado el botón.",
+            "#34D399",
+        )
+
+    def cancel_recording(self) -> None:
+        if self._recording:
+            self._set_recording(False)
+            self._set_feedback(self._DEFAULT_HINT, "#94A3B8")
+
+    def mousePressEvent(self, event) -> None:
+        # Si el usuario hace clic izquierdo solo sobre el fondo mientras graba, mostrar guía clara
+        if self._recording and event.button() == Qt.MouseButton.LeftButton:
+            self._set_feedback(
+                "⚠ Clic izquierdo solo no está permitido para no bloquear Windows. "
+                "Añade Alt/Ctrl/Shift o presiona Mouse 3, Mouse 4 o Mouse 5.",
+                "#FBBF24",
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            if self._recording:
+                self.cancel_recording()
+            else:
+                self.hide()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:
+        # Cerrar esta ventana nunca cierra MangaGlance: solo la oculta
+        self._set_recording(False)
+        self.hide()
+        event.ignore()
+
+
 class SystemTrayController:
     """Icono minimalista en la bandeja del sistema de Windows para controlar MangaGlance."""
 
     def __init__(
         self,
         initial_mode: str,
-        trigger_label: str,
+        binding_label: str,
+        on_open_shortcut_dialog: Callable[[], None],
         on_mode_change: Callable[[str], None],
         on_toggle_pause: Callable[[bool], None],
         on_quit: Callable[[], None],
     ) -> None:
+        self._binding_label = binding_label
+        self._on_open_shortcut_dialog = on_open_shortcut_dialog
         self._on_mode_change = on_mode_change
         self._on_toggle_pause = on_toggle_pause
         self._paused = False
 
-        self.tray = QSystemTrayIcon(create_tray_icon())
-        self.tray.setToolTip(f"MangaGlance ({trigger_label} + Arrastrar / Clic)")
+        self.tray = QSystemTrayIcon(create_tray_icon(paused=False))
+        self.tray.activated.connect(self._on_tray_activated)
 
         menu = QMenu()
 
-        self._header_action = QAction(f"MangaGlance · {trigger_label} + Arrastrar / Clic", menu)
+        self._header_action = QAction(menu)
         self._header_action.setEnabled(False)
         menu.addAction(self._header_action)
+
+        self._shortcut_action = QAction("Atajo y API Key…", menu)
+        self._shortcut_action.triggered.connect(on_open_shortcut_dialog)
+        menu.addAction(self._shortcut_action)
         menu.addSeparator()
 
         mode_group = QActionGroup(menu)
@@ -502,9 +880,28 @@ class SystemTrayController:
         menu.addAction(quit_action)
 
         self.tray.setContextMenu(menu)
+        self._refresh_labels()
         self.tray.show()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self._on_open_shortcut_dialog()
+
+    def _refresh_labels(self) -> None:
+        if self._paused:
+            self._header_action.setText(f"MangaGlance · Pausado ({self._binding_label})")
+            self.tray.setToolTip("MangaGlance (Pausado)")
+        else:
+            self._header_action.setText(f"MangaGlance · {self._binding_label}")
+            self.tray.setToolTip(f"MangaGlance ({self._binding_label})")
+
+    def update_binding_label(self, binding_label: str) -> None:
+        self._binding_label = binding_label
+        self._refresh_labels()
 
     def _handle_pause(self, checked: bool) -> None:
         self._paused = checked
         self._pause_action.setText("Reanudar captura" if checked else "Pausar captura")
+        self.tray.setIcon(create_tray_icon(paused=checked))
+        self._refresh_labels()
         self._on_toggle_pause(checked)

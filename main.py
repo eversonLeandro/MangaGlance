@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 
 # 1) Configurar DPI Awareness ANTES de importar/inicializar Qt o hooks de entrada
 from capture import CaptureResult, ScreenCapturer, enable_windows_dpi_awareness
@@ -20,19 +21,52 @@ enable_windows_dpi_awareness()
 from dotenv import load_dotenv
 from pynput import keyboard, mouse
 from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from anki_sync import AnkiSyncClient, AnkiSyncResult
 from ocr_engine import LocalOCREngine
-from overlay import MangaTooltip, SelectionOverlay, SystemTrayController
+from overlay import MangaTooltip, SelectionOverlay, ShortcutDialog, SystemTrayController
+from shortcut_config import (
+    VALID_MODIFIERS,
+    TranslateBinding,
+    is_valid_api_key,
+    load_translate_binding,
+    save_api_key_to_env,
+    save_translate_binding,
+)
 from translator import MangaTranslator, TranslationResult
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%H:%M:%S",
-)
-logger = logging.getLogger("MangaGlance")
+
+def get_app_dir() -> Path:
+    """Devuelve la carpeta junto al ejecutable (.exe) o junto a main.py."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def _setup_logging() -> logging.Logger:
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler(sys.stderr))
+    if getattr(sys, "frozen", False):
+        try:
+            log_path = get_app_dir() / "mangaglance.log"
+            handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
+        except OSError:
+            pass
+    if not handlers:
+        handlers.append(logging.NullHandler())
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=handlers,
+    )
+    return logging.getLogger("MangaGlance")
+
+
+logger = _setup_logging()
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -77,7 +111,11 @@ class AppConfig:
 
     @classmethod
     def from_env(cls) -> "AppConfig":
-        load_dotenv()
+        env_file = get_app_dir() / ".env"
+        if env_file.is_file():
+            load_dotenv(dotenv_path=env_file, override=False)
+        else:
+            load_dotenv()
         mode = os.getenv("OCR_MODE", "hybrid").strip().lower()
         if mode not in {"hybrid", "vision"}:
             mode = "hybrid"
@@ -123,6 +161,8 @@ class SignalBridge(QObject):
     selection_started = Signal()
     selection_finished = Signal(int, int, int, int, int)  # req_id, x1, y1, x2, y2
     selection_cancelled = Signal()
+    shortcut_captured = Signal(object)  # TranslateBinding
+    recording_cancelled = Signal()
     loading_requested = Signal(int)
     result_ready = Signal(int, object, float)
     error_ready = Signal(int, str, str, bool)
@@ -145,18 +185,36 @@ class MangaGlanceApp:
         "shift": 0x10,  # VK_SHIFT
     }
 
+    _PYNPUT_BUTTON_NAMES = {
+        mouse.Button.left: "left",
+        mouse.Button.right: "right",
+        mouse.Button.middle: "middle",
+    }
+    if hasattr(mouse.Button, "x1"):
+        _PYNPUT_BUTTON_NAMES[mouse.Button.x1] = "x1"
+    if hasattr(mouse.Button, "x2"):
+        _PYNPUT_BUTTON_NAMES[mouse.Button.x2] = "x2"
+
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self.mode = config.ocr_mode
         self.paused = False
+        self._app_dir = get_app_dir()
+        self._default_binding = TranslateBinding.default_from_modifier(config.trigger_modifier)
+        self.binding = load_translate_binding(self._app_dir, config.trigger_modifier)
 
         self.capturer = ScreenCapturer(config.capture_width, config.capture_height)
         self.ocr_engine = LocalOCREngine()
-        self.translator = MangaTranslator(
-            api_key=config.gemini_api_key,
-            hybrid_model=config.hybrid_model,
-            vision_model=config.vision_model,
-            target_language=config.target_language,
+        self._api_key = config.gemini_api_key if is_valid_api_key(config.gemini_api_key) else ""
+        self.translator: MangaTranslator | None = (
+            MangaTranslator(
+                api_key=self._api_key,
+                hybrid_model=config.hybrid_model,
+                vision_model=config.vision_model,
+                target_language=config.target_language,
+            )
+            if self._api_key
+            else None
         )
         self.anki = (
             AnkiSyncClient(
@@ -176,11 +234,21 @@ class MangaGlanceApp:
             anki_enabled=config.anki_enabled,
             anki_hotkey=config.anki_hotkey,
         )
+        self.shortcut_dialog = ShortcutDialog(
+            initial_binding=self.binding,
+            default_binding=self._default_binding,
+            initial_api_key=self._api_key,
+            on_binding_changed=self._apply_new_binding,
+            on_recording_changed=self._set_recording_shortcut,
+            on_api_key_saved=self._apply_new_api_key,
+        )
 
         self.signals = SignalBridge()
         self.signals.selection_started.connect(self._on_ui_selection_started)
         self.signals.selection_finished.connect(self._on_ui_selection_finished)
         self.signals.selection_cancelled.connect(self._on_ui_selection_cancelled)
+        self.signals.shortcut_captured.connect(self.shortcut_dialog.apply_captured_binding)
+        self.signals.recording_cancelled.connect(self.shortcut_dialog.cancel_recording)
         self.signals.loading_requested.connect(self._on_ui_loading_requested)
         self.signals.result_ready.connect(self._on_ui_result_ready)
         self.signals.error_ready.connect(self._on_ui_error_ready)
@@ -190,7 +258,8 @@ class MangaGlanceApp:
 
         self.tray_controller = SystemTrayController(
             initial_mode=self.mode,
-            trigger_label=config.trigger_modifier.capitalize(),
+            binding_label=self._binding_label(),
+            on_open_shortcut_dialog=self._open_shortcut_dialog,
             on_mode_change=self._set_mode,
             on_toggle_pause=self._set_paused,
             on_quit=self.shutdown,
@@ -202,7 +271,10 @@ class MangaGlanceApp:
         self._request_seq = 0
         self._tooltip_visible_flag = False
         self._anki_saving = False
+        self._recording_shortcut = False
         self._dragging = False
+        self._drag_button: str | None = None
+        self._suppressed_up_buttons: set[str] = set()
         self._drag_start_phys: tuple[int, int] = (0, 0)
 
         self._kb_listener: keyboard.Listener | None = None
@@ -217,16 +289,21 @@ class MangaGlanceApp:
             on_press=self._on_key_press,
             on_release=self._on_key_release,
         )
-        self._mouse_listener = mouse.Listener(on_click=self._on_mouse_click)
+        if sys.platform == "win32":
+            self._mouse_listener = mouse.Listener(
+                on_click=self._on_mouse_click,
+                win32_event_filter=self._win32_mouse_event_filter,
+            )
+        else:
+            self._mouse_listener = mouse.Listener(on_click=self._on_mouse_click)
         self._kb_listener.start()
         self._mouse_listener.start()
 
         logger.info("==========================================================")
         logger.info("MangaGlance activo en segundo plano")
         logger.info(
-            "  Gesto:  %s + Arrastrar (recuadro)  |  %s + Clic rápido (palabra)",
-            self.config.trigger_modifier.capitalize(),
-            self.config.trigger_modifier.capitalize(),
+            "  Atajo:  %s (mantener y arrastrar recuadro / clic rápido)",
+            self._binding_label(),
         )
         logger.info("  Modo:   %s (fallback vision=%s)", self.mode, self.config.auto_fallback_vision)
         logger.info("  Modelo: %s / %s", self.config.hybrid_model, self.config.vision_model)
@@ -250,9 +327,72 @@ class MangaGlanceApp:
         if new_mode == "hybrid":
             self._executor.submit(self._warmup_ocr)
 
+    def _open_shortcut_dialog(self, prompt_api_key: bool = False) -> None:
+        self.shortcut_dialog.open_dialog(
+            current_binding=self.binding,
+            current_api_key=self._api_key,
+            prompt_api_key=prompt_api_key,
+        )
+
+    def _apply_new_api_key(self, new_key: str) -> tuple[bool, str]:
+        cleaned = new_key.strip()
+        if not is_valid_api_key(cleaned):
+            return False, "Ingresa una GEMINI_API_KEY válida."
+        try:
+            new_translator = MangaTranslator(
+                api_key=cleaned,
+                hybrid_model=self.config.hybrid_model,
+                vision_model=self.config.vision_model,
+                target_language=self.config.target_language,
+            )
+            save_api_key_to_env(self._app_dir, cleaned)
+        except Exception as exc:
+            logger.warning("No se pudo guardar GEMINI_API_KEY: %s", exc)
+            return False, f"No se pudo guardar la API Key: {str(exc)[:80]}"
+
+        with self._state_lock:
+            self._api_key = cleaned
+            self.translator = new_translator
+        os.environ["GEMINI_API_KEY"] = cleaned
+        logger.info("GEMINI_API_KEY actualizada y guardada en .env")
+        return True, "API Key guardada en .env y aplicada al instante."
+
+    def _set_recording_shortcut(self, recording: bool) -> None:
+        with self._state_lock:
+            self._recording_shortcut = recording
+            if recording:
+                self._dragging = False
+                self._drag_button = None
+        if recording:
+            self.selection_overlay.cancel()
+            self.tooltip.dismiss()
+
+    def _binding_label(self) -> str:
+        return self.binding.display_label() if self.binding is not None else "Sin atajo"
+
+    def _apply_new_binding(self, new_binding: TranslateBinding | None) -> None:
+        with self._state_lock:
+            self.binding = new_binding
+            self._dragging = False
+            self._drag_button = None
+        try:
+            save_translate_binding(self._app_dir, new_binding)
+        except Exception as exc:
+            logger.warning("No se pudo guardar settings.json: %s", exc)
+        label = self._binding_label()
+        self.tray_controller.update_binding_label(label)
+        logger.info("Atajo de traducción actualizado a: %s", label)
+
     def _set_paused(self, paused: bool) -> None:
-        self.paused = paused
+        with self._state_lock:
+            self.paused = paused
+            was_dragging = self._dragging
+            if paused:
+                self._dragging = False
+                self._drag_button = None
         if paused:
+            if was_dragging:
+                self.signals.selection_cancelled.emit()
             self.signals.dismiss_requested.emit()
         logger.info("MangaGlance %s", "pausado" if paused else "reanudado")
 
@@ -267,8 +407,16 @@ class MangaGlanceApp:
         target_keys = self._MODIFIER_KEYS[name]
         return any(k in self._pressed_keys for k in target_keys)
 
-    def _is_trigger_modifier_held(self) -> bool:
-        return self._is_modifier_down(self.config.trigger_modifier)
+    def _get_held_modifiers(self) -> tuple[str, ...]:
+        return tuple(m for m in VALID_MODIFIERS if self._is_modifier_down(m))
+
+    def _matches_binding(self, button: str, binding: TranslateBinding | None) -> bool:
+        if binding is None or button != binding.button:
+            return False
+        if not binding.modifiers:
+            # Botón puro del mouse (ej. Mouse 4/5): siempre intercepta mientras está activo
+            return True
+        return self._get_held_modifiers() == binding.modifiers
 
     def _any_ctrl_or_alt_held(self) -> bool:
         return self._is_modifier_down("ctrl") or self._is_modifier_down("alt")
@@ -276,18 +424,23 @@ class MangaGlanceApp:
     def _on_key_press(self, key) -> None:
         with self._state_lock:
             self._pressed_keys.add(key)
+            is_recording = self._recording_shortcut
             is_dragging = self._dragging
             can_save_anki = (
                 self.anki is not None
                 and self._tooltip_visible_flag
                 and not is_dragging
+                and not is_recording
                 and not self._any_ctrl_or_alt_held()
             )
 
         if key == keyboard.Key.esc:
-            if is_dragging:
+            if is_recording:
+                self.signals.recording_cancelled.emit()
+            elif is_dragging:
                 with self._state_lock:
                     self._dragging = False
+                    self._drag_button = None
                 self.signals.selection_cancelled.emit()
             elif self._tooltip_visible_flag:
                 self.signals.dismiss_requested.emit()
@@ -302,19 +455,121 @@ class MangaGlanceApp:
         with self._state_lock:
             self._pressed_keys.discard(key)
 
+    # Constantes Win32 para interceptar botones del mouse sin propagar al navegador
+    _WM_LBUTTONDOWN = 0x0201
+    _WM_LBUTTONUP = 0x0202
+    _WM_RBUTTONDOWN = 0x0204
+    _WM_RBUTTONUP = 0x0205
+    _WM_MBUTTONDOWN = 0x0207
+    _WM_MBUTTONUP = 0x0208
+    _WM_XBUTTONDOWN = 0x020B
+    _WM_XBUTTONUP = 0x020C
+    _XBUTTON1 = 1  # Mouse 4 (Lateral atrás)
+    _XBUTTON2 = 2  # Mouse 5 (Lateral adelante)
+
+    @classmethod
+    def _decode_win32_mouse_msg(cls, msg: int, data) -> tuple[str | None, bool | None]:
+        """Traduce un mensaje WH_MOUSE_LL a (nombre_botón, es_pulsación)."""
+        if msg == cls._WM_LBUTTONDOWN:
+            return "left", True
+        if msg == cls._WM_LBUTTONUP:
+            return "left", False
+        if msg == cls._WM_RBUTTONDOWN:
+            return "right", True
+        if msg == cls._WM_RBUTTONUP:
+            return "right", False
+        if msg == cls._WM_MBUTTONDOWN:
+            return "middle", True
+        if msg == cls._WM_MBUTTONUP:
+            return "middle", False
+        if msg == cls._WM_XBUTTONDOWN or msg == cls._WM_XBUTTONUP:
+            xbtn = (int(data.mouseData) >> 16) & 0xFFFF
+            btn_name = "x1" if xbtn == cls._XBUTTON1 else "x2" if xbtn == cls._XBUTTON2 else None
+            return btn_name, (msg == cls._WM_XBUTTONDOWN)
+        return None, None
+
+    def _win32_mouse_event_filter(self, msg: int, data) -> bool:
+        """Intercepta y suprime DOWN/UP del atajo configurado (incluyendo Mouse 4/5).
+
+        Evita que el navegador retroceda/avance páginas con Mouse 4/5 o arrastre imágenes
+        mientras MangaGlance está activo. Al pausar, deja pasar los eventos normalmente.
+        """
+        button, is_down = self._decode_win32_mouse_msg(msg, data)
+        if button is None:
+            return True
+
+        # 1) Al soltar un botón cuyo DOWN fue suprimido, siempre suprimir su UP correspondiente
+        if not is_down:
+            req_id: int | None = None
+            x1 = y1 = 0
+            should_suppress = False
+
+            with self._state_lock:
+                if button in self._suppressed_up_buttons:
+                    self._suppressed_up_buttons.discard(button)
+                    should_suppress = True
+                    if self._dragging and self._drag_button == button:
+                        self._dragging = False
+                        self._drag_button = None
+                        x1, y1 = self._drag_start_phys
+                        self._request_seq += 1
+                        req_id = self._request_seq
+
+            if req_id is not None:
+                self.signals.selection_finished.emit(req_id, x1, y1, int(data.pt.x), int(data.pt.y))
+            if should_suppress and self._mouse_listener is not None:
+                self._mouse_listener.suppress_event()
+            return True
+
+        # 2) Modo grabación de nuevo atajo desde el mini-diálogo
+        with self._state_lock:
+            recording = self._recording_shortcut
+            paused = self.paused
+            binding = self.binding
+
+        if recording:
+            mods = self._get_held_modifiers()
+            # Permitir clic izquierdo sin modificadores para operar los botones del diálogo
+            if button == "left" and not mods:
+                return True
+            with self._state_lock:
+                self._suppressed_up_buttons.add(button)
+            self.signals.shortcut_captured.emit(TranslateBinding(button=button, modifiers=mods))
+            if self._mouse_listener is not None:
+                self._mouse_listener.suppress_event()
+            return True
+
+        # 3) Modo normal activo: capturar gesto y suprimir el clic al navegador/lector
+        if not paused and self._matches_binding(button, binding):
+            with self._state_lock:
+                self._dragging = True
+                self._drag_button = button
+                self._suppressed_up_buttons.add(button)
+                self._drag_start_phys = (int(data.pt.x), int(data.pt.y))
+            self.signals.selection_started.emit()
+            if self._mouse_listener is not None:
+                self._mouse_listener.suppress_event()
+
+        return True
+
     def _on_mouse_click(self, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
+        btn_name = self._PYNPUT_BUTTON_NAMES.get(button)
         if pressed:
             with self._state_lock:
+                # En Windows el gesto ya fue capturado y suprimido por _win32_mouse_event_filter
                 is_trigger = (
-                    not self.paused
-                    and button == mouse.Button.left
-                    and self._is_trigger_modifier_held()
+                    sys.platform != "win32"
+                    and not self.paused
+                    and not self._recording_shortcut
+                    and btn_name is not None
+                    and self._matches_binding(btn_name, self.binding)
                 )
                 tooltip_open = self._tooltip_visible_flag
 
             if is_trigger:
                 with self._state_lock:
                     self._dragging = True
+                    self._drag_button = btn_name
                     self._drag_start_phys = (int(x), int(y))
                 self.signals.selection_started.emit()
             elif tooltip_open:
@@ -322,12 +577,13 @@ class MangaGlanceApp:
                 self.signals.dismiss_requested.emit()
             return
 
-        # Al soltar el botón izquierdo tras iniciar selección
-        if button == mouse.Button.left:
+        # Fallback no-Windows al soltar el botón tras iniciar selección
+        if sys.platform != "win32" and btn_name is not None:
             with self._state_lock:
-                if not self._dragging:
+                if not self._dragging or self._drag_button != btn_name:
                     return
                 self._dragging = False
+                self._drag_button = None
                 x1, y1 = self._drag_start_phys
                 self._request_seq += 1
                 req_id = self._request_seq
@@ -342,7 +598,11 @@ class MangaGlanceApp:
             return req_id == self._request_seq
 
     def _run_vision_mode(
-        self, capture: CaptureResult, is_box: bool, is_fallback: bool
+        self,
+        translator: MangaTranslator,
+        capture: CaptureResult,
+        is_box: bool,
+        is_fallback: bool,
     ) -> TranslationResult:
         img_bytes, mime_type = ScreenCapturer.encode_for_vision(
             capture=capture,
@@ -351,12 +611,12 @@ class MangaGlanceApp:
             draw_edge_ticks=not is_box,
         )
         if is_box:
-            return self.translator.translate_image_box(
+            return translator.translate_image_box(
                 image_bytes=img_bytes,
                 mime_type=mime_type,
                 is_fallback=is_fallback,
             )
-        return self.translator.translate_image(
+        return translator.translate_image(
             image_bytes=img_bytes,
             mime_type=mime_type,
             rel_x=capture.rel_cursor_x,
@@ -372,6 +632,17 @@ class MangaGlanceApp:
         t_start = time.perf_counter()
         try:
             if not self._is_latest(req_id):
+                return
+
+            with self._state_lock:
+                translator = self.translator
+            if translator is None:
+                self.signals.error_ready.emit(
+                    req_id,
+                    "Falta API Key",
+                    "Abre el icono 'M' → Atajo y API Key… para pegar tu clave de Gemini.",
+                    True,
+                )
                 return
 
             if is_box:
@@ -401,10 +672,12 @@ class MangaGlanceApp:
                 if is_box:
                     extracted = ocr_res.full_text or ocr_res.target_word
                     if extracted:
-                        result = self.translator.translate_selection(extracted)
+                        result = translator.translate_selection(extracted)
                     elif self.config.auto_fallback_vision:
                         logger.info("RapidOCR sin texto en recuadro -> fallback a Gemini Vision")
-                        result = self._run_vision_mode(capture, is_box=True, is_fallback=True)
+                        result = self._run_vision_mode(
+                            translator, capture, is_box=True, is_fallback=True
+                        )
                     else:
                         self.signals.error_ready.emit(
                             req_id, "Sin texto", "No se detectó texto en el recuadro.", False
@@ -412,20 +685,22 @@ class MangaGlanceApp:
                         return
                 else:
                     if ocr_res.target_word:
-                        result = self.translator.translate_text(
+                        result = translator.translate_text(
                             target_word=ocr_res.target_word,
                             context_sentence=ocr_res.full_text or ocr_res.target_word,
                         )
                     elif self.config.auto_fallback_vision:
                         logger.info("RapidOCR sin texto -> fallback automático a Gemini Vision")
-                        result = self._run_vision_mode(capture, is_box=False, is_fallback=True)
+                        result = self._run_vision_mode(
+                            translator, capture, is_box=False, is_fallback=True
+                        )
                     else:
                         self.signals.error_ready.emit(
                             req_id, "Sin texto", "No se detectó palabra bajo el cursor.", False
                         )
                         return
             else:
-                result = self._run_vision_mode(capture, is_box=is_box, is_fallback=False)
+                result = self._run_vision_mode(translator, capture, is_box=is_box, is_fallback=False)
 
             if not self._is_latest(req_id):
                 return
@@ -461,6 +736,7 @@ class MangaGlanceApp:
     # Slots en el hilo principal de Qt
     # ------------------------------------------------------------------
     def _on_ui_selection_started(self) -> None:
+        self.shortcut_dialog.hide()
         self.selection_overlay.cancel()
         self.tooltip.dismiss()
         self.selection_overlay.begin()
@@ -545,6 +821,7 @@ class MangaGlanceApp:
             self._kb_listener.stop()
         if self._mouse_listener:
             self._mouse_listener.stop()
+        self.shortcut_dialog.hide()
         self.selection_overlay.cancel()
         self.tooltip.dismiss()
         self.tray_controller.tray.hide()
@@ -552,39 +829,103 @@ class MangaGlanceApp:
         QApplication.quit()
 
 
+_ERROR_ALREADY_EXISTS = 183
+_SINGLE_INSTANCE_MUTEX_NAME = "Local\\MangaGlance_SingleInstance_Mutex"
+
+
+class SingleInstanceGuard:
+    """Garantiza que solo exista una instancia activa de MangaGlance en Windows."""
+
+    def __init__(self, name: str = _SINGLE_INSTANCE_MUTEX_NAME) -> None:
+        self._name = name
+        self._handle: int | None = None
+
+    def acquire(self) -> bool:
+        """Intenta adquirir el mutex del sistema. Devuelve False si ya hay otra instancia."""
+        if sys.platform != "win32":
+            return True
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+
+        handle = kernel32.CreateMutexW(None, False, self._name)
+        last_err = ctypes.get_last_error()
+        if not handle:
+            logger.warning("No se pudo crear mutex de instancia única (err=%s)", last_err)
+            return True
+
+        if last_err == _ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False
+
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        if self._handle and sys.platform == "win32":
+            try:
+                ctypes.windll.kernel32.CloseHandle(self._handle)
+            except Exception:
+                pass
+            self._handle = None
+
+
+def _show_startup_error(qt_app: QApplication, message: str) -> None:
+    logger.error(message)
+    if getattr(sys, "frozen", False) or sys.stderr is None:
+        QMessageBox.warning(None, "MangaGlance", message)
+
+
 def main() -> int:
-    try:
-        config = AppConfig.from_env()
-    except Exception as exc:
-        logger.error("Error cargando configuración: %s", exc)
-        return 1
-
-    if not config.gemini_api_key or config.gemini_api_key == "tu_api_key_aqui":
-        logger.error(
-            "Falta GEMINI_API_KEY. Copia '.env.example' a '.env' y pega tu clave de Google AI Studio."
-        )
-        return 1
-
     qt_app = QApplication(sys.argv)
     # Mantener la app viva en segundo plano aunque el tooltip esté oculto
     qt_app.setQuitOnLastWindowClosed(False)
 
+    instance_guard = SingleInstanceGuard()
+    if not instance_guard.acquire():
+        msg = "MangaGlance ya está abierto en segundo plano (revisa el icono 'M' junto al reloj)."
+        logger.info(msg)
+        if getattr(sys, "frozen", False) or sys.stderr is None:
+            QMessageBox.information(None, "MangaGlance", msg)
+        return 0
+
     try:
-        controller = MangaGlanceApp(config)
-    except Exception as exc:
-        logger.error("Error inicializando MangaGlance: %s", exc)
-        return 1
+        try:
+            config = AppConfig.from_env()
+        except Exception as exc:
+            _show_startup_error(qt_app, f"Error cargando configuración:\n{exc}")
+            return 1
 
-    controller.start()
+        try:
+            controller = MangaGlanceApp(config)
+        except Exception as exc:
+            _show_startup_error(qt_app, f"Error inicializando MangaGlance:\n{exc}")
+            return 1
 
-    # Sincronización periódica del flag de visibilidad + soporte limpio para Ctrl+C en consola
-    watchdog = QTimer()
-    watchdog.setInterval(200)
-    watchdog.timeout.connect(controller.sync_visibility_flag)
-    watchdog.start()
+        controller.start()
 
-    signal.signal(signal.SIGINT, lambda *_: controller.shutdown())
-    return qt_app.exec()
+        if controller.translator is None:
+            logger.warning("Falta GEMINI_API_KEY: abriendo ventana de configuración.")
+            controller._open_shortcut_dialog(prompt_api_key=True)
+        elif getattr(sys, "frozen", False):
+            controller.tray_controller.tray.showMessage(
+                "MangaGlance activo",
+                f"Atajo actual: {controller._binding_label()}.",
+                QSystemTrayIcon.MessageIcon.Information,
+                3000,
+            )
+
+        # Sincronización periódica del flag de visibilidad + soporte limpio para Ctrl+C en consola
+        watchdog = QTimer()
+        watchdog.setInterval(200)
+        watchdog.timeout.connect(controller.sync_visibility_flag)
+        watchdog.start()
+
+        signal.signal(signal.SIGINT, lambda *_: controller.shutdown())
+        return qt_app.exec()
+    finally:
+        instance_guard.release()
 
 
 if __name__ == "__main__":

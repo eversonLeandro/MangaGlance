@@ -1,109 +1,119 @@
 # MangaGlance
 
-Traductor flotante ultrarrápido para leer manga en inglés en **Windows 10/11** sin perder el ritmo de lectura.
+A lightweight, low-latency floating translator for reading English manga on **Windows 10/11** without breaking your reading flow.
 
-Coloca el cursor sobre una palabra o selecciona un globo completo y obtén la traducción contextual al español al instante, **sin cambiar de ventana ni robar el foco** de tu navegador o lector.
-
----
-
-## ¿Qué hace?
-
-- **Dos gestos simples sobre cualquier app:**
-  - **`Alt + Arrastrar`**: selecciona un recuadro sobre una frase o globo de diálogo completo.
-  - **`Alt + Clic rápido`**: traduce al vuelo la palabra exacta bajo el cursor usando el globo como contexto.
-- **Rápido y preciso:** usa **RapidOCR** local + **Google Gemini** (modo *Híbrido* por defecto) y cambia automáticamente a **Gemini Vision** cuando encuentra fuentes difíciles o efectos de sonido (SFX).
-- **Cero interrupciones:** el tooltip aparece sobre tu lector, no roba foco, se queda visible mientras lees y desaparece en cuanto mueves el mouse.
-- **Anki en 1 tecla (opcional):** pulsa **`S`** mientras ves la traducción para guardar la palabra y su contexto en tu mazo de Anki.
+Hover over a word or drag a box over an entire speech bubble to get an instant contextual translation — **without switching windows, stealing focus, or triggering accidental clicks/back-navigation in your browser**.
 
 ---
 
-## Instalación rápida
+## Features
 
-**Necesitas:** Windows 10/11, Python 3.11+ y una clave gratuita de [Google AI Studio](https://aistudio.google.com/apikey).
+- **Effortless one-gesture translation over any app:**
+  - **Hold & Drag:** draw a translucent box over a phrase or full speech bubble to translate all of it.
+  - **Quick Click:** instantly translate the exact word under your cursor using the surrounding bubble as context.
+- **Customizable mouse shortcut (one-hand friendly):**
+  - Bind the translate action to **`Mouse 4`** (side back button), **`Mouse 5`**, **`Mouse 3`**, or **`Modifier + Mouse Click`** (default: `Alt + Left Click`) straight from the system tray.
+  - While MangaGlance is active, **`Mouse 4/5` won't trigger Back/Forward** in your browser and dragging won't grab background images. Pause from the tray anytime to restore normal button behavior.
+- **Fast & accurate:** uses local **RapidOCR** + **Google Gemini** (*Hybrid* mode by default) and automatically falls back to **Gemini Vision** for stylized fonts or SFX.
+- **Zero interruptions:** passive dark tooltip stays visible while you read and disappears the moment you move your mouse. Runs as a single background instance in the system tray.
+- **One-key Anki export *(optional)*:** press **`S`** while a translation is visible to save the word, translation, and bubble sentence to Anki.
+
+---
+
+## Quick Start
+
+**Requirements:** Windows 10/11, Python 3.11+, and a [Google AI Studio](https://aistudio.google.com/apikey) API key.
 
 ```powershell
 git clone https://github.com/eversonLeandro/MangaGlance.git
 cd MangaGlance
 
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1   # En CMD usa: .venv\Scripts\activate.bat
+.\.venv\Scripts\Activate.ps1   # In CMD use: .venv\Scripts\activate.bat
 
 pip install -r requirements.txt
-Copy-Item .env.example .env    # En CMD usa: copy .env.example .env
+Copy-Item .env.example .env    # In CMD use: copy .env.example .env
 ```
 
-Abre `.env`, pega tu `GEMINI_API_KEY` y ejecútalo:
+Open `.env`, paste your `GEMINI_API_KEY`, and launch:
 
 ```powershell
 python main.py
 ```
 
-> **Tip:** para correrlo en segundo plano sin ventana de consola usa `.\.venv\Scripts\pythonw.exe main.py`.
+> **Tip:** Run without a console window using `.\.venv\Scripts\pythonw.exe main.py`, or build a standalone portable executable (`dist\MangaGlance\MangaGlance.exe`) with:
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+> ```
 
 ---
 
-## Controles
+## Controls
 
-| Acción | Qué hace |
+| Action | What it does |
 | --- | --- |
-| **`Alt + Arrastrar`** | Traduce todo el texto dentro del recuadro que dibujes. |
-| **`Alt + Clic izquierdo`** | Traduce la palabra exacta bajo el cursor en contexto. |
-| **Mover el mouse / Clic / `Esc`** | Cierra el tooltip (o cancela un recuadro en curso). |
-| **`S`** *(tooltip visible)* | Guarda la palabra en Anki (opcional). |
-| **Clic derecho en icono `M` (bandeja)** | Cambia entre modo *Híbrido* y *Visión*, pausa o cierra la app. |
+| **Translate shortcut + Drag** *(default `Alt + Left Click`, or `Mouse 4`)* | Captures and translates all text inside the box you draw. |
+| **Translate shortcut (Quick Click)** | Translates the exact word under your cursor in context. |
+| **Move mouse / Click / `Esc`** | Dismisses the tooltip (or cancels an active box selection). |
+| **`S`** *(while tooltip is visible)* | Saves the current word & context sentence to Anki *(optional)*. |
+| **Double-click `M` tray icon** *(or Right-click → Shortcut)* | Opens the compact shortcut picker to bind `Mouse 4/5/3` or `Modifier + Click`. |
+| **Right-click `M` tray icon** | Switch between *Hybrid* and *Vision* mode, pause/resume, or quit. |
 
 ---
 
-## Guardar vocabulario en Anki *(opcional)*
+## Save Vocabulary to Anki *(Optional)*
 
-1. Instala el complemento **AnkiConnect** en Anki (código **`2055492159`**) y reinicia Anki.
-2. Deja Anki abierto mientras lees.
-3. Pulsa **`S`** cuando aparezca una traducción: se guardará en el mazo `MangaGlance` (evitando duplicados).
+1. In Anki, install the **AnkiConnect** add-on (code **`2055492159`**) and restart Anki.
+2. Keep Anki open in the background while reading.
+3. Press **`S`** whenever a translation tooltip is visible to add the card to the `MangaGlance` deck (duplicates are skipped automatically).
 
-Si no usas Anki, puedes ocultar el aviso poniendo `ANKI_ENABLED=false` en `.env`.
+If you don't use Anki, set `ANKI_ENABLED=false` in `.env` to hide the prompt.
 
 ---
 
 <details>
-<summary><strong>Configuración avanzada (.env) y estructura del proyecto</strong></summary>
+<summary><strong>Advanced configuration (.env) & project structure</strong></summary>
 
-### Variables principales en `.env` (ver [`.env.example`](.env.example))
+### Environment variables in `.env` (see [`.env.example`](.env.example))
 
-| Variable | Por defecto | Descripción |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | *(obligatoria)* | Clave de Google AI Studio. |
-| `OCR_MODE` | `hybrid` | `hybrid` (OCR local + texto) o `vision` (imagen directa). |
-| `AUTO_FALLBACK_VISION` | `true` | Reintenta con Vision si el OCR local no detecta texto. |
-| `GEMINI_HYBRID_MODEL` | `gemini-3.5-flash-lite` | Modelo para modo híbrido. |
-| `GEMINI_VISION_MODEL` | `gemini-3.8-flash` | Modelo para modo visión / fallback. |
-| `TARGET_LANGUAGE` | `español` | Idioma destino de la traducción. |
-| `TRIGGER_MODIFIER` | `alt` | Modificador del gesto (`alt`, `ctrl` o `shift`). |
-| `AUTO_DISMISS_MS` | `0` | `0` lo deja visible hasta mover el mouse; `> 0` añade temporizador. |
-| `DISMISS_RADIUS_PX` | `20` | Distancia en px al mover el mouse para cerrar el tooltip. |
-| `ANKI_ENABLED` / `ANKI_DECK` | `true` / `MangaGlance` | Activa AnkiConnect y define el mazo destino. |
+| `GEMINI_API_KEY` | *(required)* | Google AI Studio API key. |
+| `OCR_MODE` | `hybrid` | `hybrid` (local RapidOCR + text) or `vision` (direct image). |
+| `AUTO_FALLBACK_VISION` | `true` | Automatically retries with Gemini Vision if local OCR finds no text. |
+| `GEMINI_HYBRID_MODEL` | `gemini-3.5-flash-lite` | Fast text model used in Hybrid mode. |
+| `GEMINI_VISION_MODEL` | `gemini-3.8-flash` | Multimodal model used in Direct Vision / fallback mode. |
+| `TARGET_LANGUAGE` | `español` | Target translation language. |
+| `TRIGGER_MODIFIER` | `alt` | Default modifier (`alt`, `ctrl`, or `shift`) when no custom mouse shortcut is saved in `settings.json`. |
+| `AUTO_DISMISS_MS` | `0` | `0` keeps the tooltip open until you move the mouse; `> 0` adds an auto-hide timer. |
+| `DISMISS_RADIUS_PX` | `20` | Mouse movement threshold (px) to dismiss the tooltip. |
+| `ANKI_ENABLED` / `ANKI_DECK` | `true` / `MangaGlance` | Enables AnkiConnect and sets the destination deck. |
 
-### Archivos
+### Project files
 
 ```text
 MangaGlance/
-├── main.py          # Hooks globales, configuración y orquestador
-├── capture.py       # Captura rápida multi-monitor con soporte DPI (mss)
-├── ocr_engine.py    # RapidOCR local y localización de palabra bajo el cursor
-├── translator.py    # Cliente Gemini (híbrido/visión), esquema JSON y caché LRU
-├── overlay.py       # Recuadro de selección, tooltip sin foco e icono en bandeja
-├── anki_sync.py     # Integración opcional con AnkiConnect
-├── requirements.txt # Dependencias
-└── .env.example     # Plantilla de configuración
+├── main.py            # Global Win32 hooks, single-instance guard, and orchestrator
+├── shortcut_config.py # Mouse shortcut validation and atomic settings.json persistence
+├── capture.py         # Fast DPI-aware multi-monitor screen capture (mss)
+├── ocr_engine.py      # Local RapidOCR engine and cursor-to-word localization
+├── translator.py      # Google Gemini client (Hybrid/Vision), JSON schema, and LRU cache
+├── overlay.py         # Selection box, passive tooltip, shortcut picker, and tray icon
+├── anki_sync.py       # Optional AnkiConnect integration
+├── build_exe.ps1      # PyInstaller script to build portable MangaGlance.exe
+├── requirements.txt   # Python dependencies
+└── .env.example       # Configuration template
 ```
 
 </details>
 
 <details>
-<summary><strong>Solución de problemas comunes</strong></summary>
+<summary><strong>Troubleshooting</strong></summary>
 
-- **Error de modelo no disponible:** cambia `GEMINI_HYBRID_MODEL` o `GEMINI_VISION_MODEL` en `.env` por un modelo activo en tu cuenta de AI Studio.
-- **No detecta texto decorativo o SFX:** cambia temporalmente a **Modo Visión Directa** desde el icono `M` en la bandeja del sistema.
-- **El atajo no responde en un lector:** si tu lector se ejecuta como Administrador, inicia MangaGlance con los mismos permisos (o abre el lector sin privilegios elevados).
-- **`Anki no está abierto`:** verifica que Anki esté abierto con AnkiConnect (`2055492159`) instalado en `http://localhost:8765`.
+- **Model not available error:** Update `GEMINI_HYBRID_MODEL` or `GEMINI_VISION_MODEL` in `.env` to an active model available on your Google AI Studio account.
+- **Stylized text or SFX not recognized in Hybrid mode:** Switch temporarily to **Direct Vision Mode** from the `M` tray icon (or ensure `AUTO_FALLBACK_VISION=true`).
+- **Mouse 4/5 still navigates Back/Forward:** Make sure your mouse vendor software (Logi Options+, G HUB, Synapse) keeps the side button set to standard **Back / Forward (`Mouse 4 / 5`)** rather than a custom keyboard macro.
+- **Shortcut doesn't work over a specific reader:** If your manga reader runs as Administrator, Windows (UIPI) blocks hooks from non-elevated apps — run both at the same privilege level.
+- **`Anki is not open`:** Make sure Anki is running with AnkiConnect (`2055492159`) listening on `http://localhost:8765`.
 
 </details>
