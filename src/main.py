@@ -38,10 +38,10 @@ from translator import MangaTranslator, TranslationResult
 
 
 def get_app_dir() -> Path:
-    """Devuelve la carpeta junto al ejecutable (.exe) o junto a main.py."""
+    """Devuelve la carpeta junto al ejecutable (.exe) o la raíz del repositorio en desarrollo."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
+    return Path(__file__).resolve().parent.parent
 
 
 def _setup_logging() -> logging.Logger:

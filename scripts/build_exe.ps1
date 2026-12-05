@@ -1,16 +1,17 @@
-﻿# Construye MangaGlance.exe (carpeta portable sin ventana de consola)
+﻿# Builds MangaGlance.exe (portable folder without console window)
 $ErrorActionPreference = "Stop"
-Set-Location $PSScriptRoot
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $repoRoot
 
 $py = ".\.venv\Scripts\python.exe"
 
-# Preservar settings.json existente en dist\MangaGlance si ya se configuró un atajo
+# Preserve existing settings.json in dist\MangaGlance if a shortcut was already saved
 $savedSettings = $null
 if (Test-Path "dist\MangaGlance\settings.json") {
     $savedSettings = Get-Content "dist\MangaGlance\settings.json" -Raw -Encoding UTF8
 }
 
-Write-Host "Generando ejecutable MangaGlance.exe..." -ForegroundColor Cyan
+Write-Host "Building MangaGlance.exe..." -ForegroundColor Cyan
 
 & $py -m PyInstaller `
     --noconfirm `
@@ -18,7 +19,8 @@ Write-Host "Generando ejecutable MangaGlance.exe..." -ForegroundColor Cyan
     --windowed `
     --onedir `
     --name MangaGlance `
-    --icon mangaglance.ico `
+    --icon assets\mangaglance.ico `
+    --paths src `
     --collect-data rapidocr `
     --collect-submodules rapidocr `
     --collect-binaries onnxruntime `
@@ -46,7 +48,7 @@ Write-Host "Generando ejecutable MangaGlance.exe..." -ForegroundColor Cyan
     --exclude-module PySide6.QtDesigner `
     --exclude-module PySide6.QtHelp `
     --exclude-module tkinter `
-    main.py
+    src\main.py
 
 # Copiar .env.example (y .env / settings.json locales si existen) junto al .exe
 Copy-Item ".env.example" "dist\MangaGlance\.env.example" -Force

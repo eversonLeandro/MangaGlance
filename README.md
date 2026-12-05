@@ -1,5 +1,10 @@
 # MangaGlance
 
+![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=flat-square&logo=windows)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![PySide6](https://img.shields.io/badge/UI-PySide6-41CD52?style=flat-square&logo=qt&logoColor=white)
+![Google Gemini](https://img.shields.io/badge/AI-Google%20Gemini-6366F1?style=flat-square)
+
 A lightweight, low-latency floating translator for reading English manga on **Windows 10/11** without breaking your reading flow.
 
 Hover over a word or drag a box over an entire speech bubble to get an instant contextual translation — **without switching windows, stealing focus, or triggering accidental clicks/back-navigation in your browser**.
@@ -35,15 +40,15 @@ pip install -r requirements.txt
 Copy-Item .env.example .env    # In CMD use: copy .env.example .env
 ```
 
-Open `.env`, paste your `GEMINI_API_KEY`, and launch:
+Open `.env` and paste your `GEMINI_API_KEY` *(or launch directly and paste it in the tray settings window)*:
 
 ```powershell
-python main.py
+python src/main.py
 ```
 
-> **Tip:** Run without a console window using `.\.venv\Scripts\pythonw.exe main.py`, or build a standalone portable executable (`dist\MangaGlance\MangaGlance.exe`) with:
+> **Tip:** Run without a console window using `.\.venv\Scripts\pythonw.exe src\main.py`, or build a standalone portable executable (`dist\MangaGlance\MangaGlance.exe`) with:
 > ```powershell
-> powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
+> powershell -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
 > ```
 
 ---
@@ -89,20 +94,25 @@ If you don't use Anki, set `ANKI_ENABLED=false` in `.env` to hide the prompt.
 | `DISMISS_RADIUS_PX` | `20` | Mouse movement threshold (px) to dismiss the tooltip. |
 | `ANKI_ENABLED` / `ANKI_DECK` | `true` / `MangaGlance` | Enables AnkiConnect and sets the destination deck. |
 
-### Project files
+### Project structure
 
 ```text
 MangaGlance/
-├── main.py            # Global Win32 hooks, single-instance guard, and orchestrator
-├── shortcut_config.py # Mouse shortcut validation and atomic settings.json persistence
-├── capture.py         # Fast DPI-aware multi-monitor screen capture (mss)
-├── ocr_engine.py      # Local RapidOCR engine and cursor-to-word localization
-├── translator.py      # Google Gemini client (Hybrid/Vision), JSON schema, and LRU cache
-├── overlay.py         # Selection box, passive tooltip, shortcut picker, and tray icon
-├── anki_sync.py       # Optional AnkiConnect integration
-├── build_exe.ps1      # PyInstaller script to build portable MangaGlance.exe
-├── requirements.txt   # Python dependencies
-└── .env.example       # Configuration template
+├── src/
+│   ├── main.py            # Global Win32 hooks, single-instance guard, and orchestrator
+│   ├── shortcut_config.py # Mouse shortcut validation, settings.json & .env persistence
+│   ├── capture.py         # Fast DPI-aware multi-monitor screen capture (mss)
+│   ├── ocr_engine.py      # Local RapidOCR engine and cursor-to-word localization
+│   ├── translator.py      # Google Gemini client (Hybrid/Vision), JSON schema & LRU cache
+│   ├── overlay.py         # Selection box, passive tooltip, shortcut/API dialog & tray icon
+│   └── anki_sync.py       # Optional AnkiConnect integration
+├── assets/
+│   └── mangaglance.ico    # Application icon
+├── scripts/
+│   └── build_exe.ps1      # PyInstaller script to build portable MangaGlance.exe
+├── .env.example           # Configuration template
+├── requirements.txt       # Python dependencies
+└── README.md
 ```
 
 </details>
